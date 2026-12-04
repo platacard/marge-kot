@@ -2,10 +2,15 @@ package marge_kot.helpers
 
 import marge_kot.data.dto.Project
 import com.google.common.truth.Truth.assertThat
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.ServerResponseException
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.ktor.client.request.get
+import io.ktor.http.HttpStatusCode
 import org.junit.jupiter.api.assertThrows
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -14,6 +19,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.TestScope
 import marge_kot.data.Repository
+import marge_kot.data.createClient
 import marge_kot.data.dto.CannotMergeException
 import marge_kot.data.dto.NeedRebaseException
 import marge_kot.data.dto.merge_request.DiffRefs
@@ -69,7 +75,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify { mockRepository.merge(1L) }
+    coVerify { mockRepository.merge(1L, "head456") }
     coVerify(exactly = 0) { mockRepository.addCommentToMergeRequest(any(), any()) }
     coVerify(exactly = 0) { mockRepository.assignMergeRequestTo(any(), any()) }
   }
@@ -109,7 +115,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify { mockRepository.merge(1L) }
+    coVerify { mockRepository.merge(1L, "head456") }
     coVerify(atLeast = 1) { mockRepository.addCommentToMergeRequest(1L, "Hmm, I guess I should try again") }
   }
 
@@ -132,7 +138,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("can't merge") }) }
     coVerify { mockRepository.getUserInfo() }
     coVerify { 
@@ -164,7 +170,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("Something happened with Gitlab") }) }
     coVerify { 
       mockRepository.assignMergeRequestTo(
@@ -195,7 +201,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("Gitlab is not responding") }) }
     coVerify { 
       mockRepository.assignMergeRequestTo(
@@ -223,7 +229,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("Something bad happened") }) }
     coVerify { 
       mockRepository.assignMergeRequestTo(
@@ -258,7 +264,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     assertThrows<RuntimeException> { mergeHelper.merge(1L) }
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify(exactly = 1) { mockRepository.addCommentToMergeRequest(1L, "I can't merge this merge request: I can't merge drafts") }
   }
 
@@ -294,7 +300,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify(exactly = 0) { mockRepository.addCommentToMergeRequest(1L, "Hmm, I guess I should try again") }
     coVerify { mockRepository.addCommentToMergeRequest(1L, "I can't merge this merge request: Pipeline was skipped and the project requires a successful pipeline") }
     coVerify { mockRepository.assignMergeRequestTo(1L, emptyList()) }
@@ -321,9 +327,9 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     mergeHelper.merge(1L)
 
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify(exactly = 5) { mockRepository.addCommentToMergeRequest(1L, "Hmm, I guess I should try again") }
-    coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("target branch kept moving") && it.endsWith("Assign me again to retry") }) }
+    coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("branches kept moving") && it.endsWith("Assign me again to retry") }) }
     coVerify { mockRepository.assignMergeRequestTo(1L, emptyList()) }
   }
 
@@ -366,7 +372,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
     assertThat(testScheduler.currentTime).isLessThan(271.minutes.inWholeMilliseconds)
     coVerify(exactly = 4) { mockRepository.addCommentToMergeRequest(1L, "Hmm, I guess I should try again") }
     coVerify(exactly = 1) { mockRepository.addCommentToMergeRequest(1L, "I can't merge this merge request: it was not merged in 4h 30m. Assign me again to retry") }
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify { mockRepository.assignMergeRequestTo(1L, emptyList()) }
   }
 
@@ -404,7 +410,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
     }
     coEvery { mockRepository.getPipeline(1L) } answers { pipeline() }
     var merged = false
-    coEvery { mockRepository.merge(1L) } answers { merged = true }
+    coEvery { mockRepository.merge(1L, "head456") } answers { merged = true }
 
     mergeHelper.merge(1L)
 
@@ -416,11 +422,11 @@ class MergeHelperTest : BaseTest(), KoinComponent {
   @Test
   fun `merge should not give up when the merge request is slower than every deadline`() = runTest(timeout = 5.seconds) {
     givenUpToDateMergeRequest(createTestPipeline(id = 1L, sha = "head456", status = Pipeline.Status.SUCCESS))
-    coEvery { mockRepository.merge(1L) } coAnswers { delay(300.minutes) }
+    coEvery { mockRepository.merge(1L, "head456") } coAnswers { delay(300.minutes) }
 
     mergeHelper.merge(1L)
 
-    coVerify { mockRepository.merge(1L) }
+    coVerify { mockRepository.merge(1L, "head456") }
     coVerify(exactly = 0) { mockRepository.addCommentToMergeRequest(any(), any()) }
     coVerify(exactly = 0) { mockRepository.assignMergeRequestTo(any(), any()) }
   }
@@ -428,11 +434,56 @@ class MergeHelperTest : BaseTest(), KoinComponent {
   @Test
   fun `merge should give up when the merge request fails`() = runTest(timeout = 5.seconds) {
     givenUpToDateMergeRequest(createTestPipeline(id = 1L, sha = "head456", status = Pipeline.Status.SUCCESS))
-    coEvery { mockRepository.merge(1L) } throws RuntimeException("405 Method Not Allowed")
+    coEvery { mockRepository.merge(1L, "head456") } throws clientError(HttpStatusCode.MethodNotAllowed)
 
     mergeHelper.merge(1L)
 
     coVerify(exactly = 1) { mockRepository.addCommentToMergeRequest(1L, "Something bad happened. Please check my logs") }
+    coVerify { mockRepository.assignMergeRequestTo(1L, emptyList()) }
+  }
+
+  @Test
+  fun `merge should merge the new head when a commit lands right before merge`() = runTest(timeout = 5.seconds) {
+    val user = createTestUser(id = 1L)
+    var headSha = "head456"
+    coEvery { mockRepository.getMergeRequest(1L) } answers {
+      createTestMergeRequest(
+        id = 1L,
+        assignees = listOf(user),
+        diffRefs = DiffRefs(baseSha = "base123", headSha = headSha),
+        pipeline = createTestPipeline(id = 1L, sha = headSha),
+      )
+    }
+    coEvery { mockRepository.checkIfMergeRequestApproved(1L) } returns true
+    coEvery { mockRepository.getUserInfo() } returns user
+    coEvery { mockRepository.getBranchInfo("main") } returns createTestBranch(name = "main", commitSha = "base123")
+    coEvery { mockRepository.getPipeline(1L) } answers { createTestPipeline(id = 1L, sha = headSha) }
+    val headMoved = clientError(HttpStatusCode.Conflict)
+    val mergeCalls = mutableListOf<String>()
+    coEvery { mockRepository.merge(1L, any()) } answers {
+      mergeCalls += secondArg<String>()
+      if (headSha == "head456") headSha = "head789"
+      if (secondArg<String>() != headSha) throw headMoved
+    }
+
+    mergeHelper.merge(1L)
+
+    assertThat(mergeCalls).containsExactly("head456", "head789").inOrder()
+    coVerify(exactly = 0) { mockRepository.addCommentToMergeRequest(1L, "Something bad happened. Please check my logs") }
+    coVerify(exactly = 0) { mockRepository.assignMergeRequestTo(any(), any()) }
+  }
+
+  @Test
+  fun `merge should give up when the head keeps moving right before merge`() = runTest(timeout = 5.seconds) {
+    givenUpToDateMergeRequest(createTestPipeline(id = 1L, sha = "head456", status = Pipeline.Status.SUCCESS))
+    val headMoved = clientError(HttpStatusCode.Conflict)
+    coEvery { mockRepository.merge(1L, "head456") } throws headMoved
+
+    mergeHelper.merge(1L)
+
+    coVerify(exactly = 6) { mockRepository.merge(1L, "head456") }
+    coVerify(exactly = 5) { mockRepository.addCommentToMergeRequest(1L, "Hmm, I guess I should try again") }
+    coVerify { mockRepository.addCommentToMergeRequest(1L, match { it.contains("branches kept moving") && it.endsWith("Assign me again to retry") }) }
     coVerify { mockRepository.assignMergeRequestTo(1L, emptyList()) }
   }
 
@@ -449,6 +500,11 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
     coVerify(exactly = 1) { mockRepository.addCommentToMergeRequest(any(), any()) }
     coVerify(exactly = 1) { mockRepository.addCommentToMergeRequest(1L, "I can't merge this merge request: I can't merge drafts") }
+  }
+
+  private suspend fun clientError(status: HttpStatusCode): ClientRequestException {
+    val client = createClient(engine = MockEngine { respond("", status) }, baseUrl = "https://gitlab.test/api/v4/", authToken = "token")
+    return runCatching { client.get("merge") }.exceptionOrNull() as ClientRequestException
   }
 
   private fun givenUpToDateMergeRequest(pipeline: Pipeline?) {
@@ -468,7 +524,7 @@ class MergeHelperTest : BaseTest(), KoinComponent {
 
   private fun TestScope.thenGaveUpOnDeadline() {
     assertThat(testScheduler.currentTime).isEqualTo(90.minutes.inWholeMilliseconds)
-    coVerify(exactly = 0) { mockRepository.merge(any()) }
+    coVerify(exactly = 0) { mockRepository.merge(any(), any()) }
     coVerify(exactly = 1) { mockRepository.addCommentToMergeRequest(any(), any()) }
     coVerify { mockRepository.addCommentToMergeRequest(1L, "I can't merge this merge request: an attempt took longer than 1h 30m. Assign me again to retry") }
     coVerify { mockRepository.assignMergeRequestTo(1L, emptyList()) }
