@@ -146,13 +146,14 @@ class Repository(
     ).body()
   }
 
-  suspend fun merge(mergeRequestId: Long) {
+  suspend fun merge(mergeRequestId: Long, headSha: String) {
     client.put(
       MergeRequestRequest.Merge(
         parent = MergeRequestRequest(
           parent = simpleMergeRequestsRequest,
           id = mergeRequestId,
-        )
+        ),
+        sha = headSha,
       )
     )
   }

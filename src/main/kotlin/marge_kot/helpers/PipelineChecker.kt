@@ -16,27 +16,29 @@ class PipelineChecker(
   private val mergeableChecker: MergeRequestMergeableChecker,
 ) {
 
-  suspend fun waitForPipeline(mergeRequestId: Long) {
+  suspend fun waitForPipeline(mergeRequestId: Long): String {
     Napier.i("Waiting for pipeline to complete for MR $mergeRequestId")
-    coroutineScope {
-      while (true) {
-        listOf(
-          launch { delay(3000) },
-          launch { mergeableChecker.check(assignCheckIsNeeded = true, mergeRequestId = mergeRequestId) }
-        ).joinAll()
-        Napier.v("Fetch merge request")
-        val mergeRequest = repository.getMergeRequest(mergeRequestId)
-        mergeRequest.checkIfUpdated(
-          repository = repository,
-          onOutdated = { throw NeedRebaseException() }
-        )
-        val pipelineFinished = checkIfPipelineFinished(mergeRequest)
-        if (pipelineFinished) {
-          Napier.i("Pipeline finished successfully for MR $mergeRequestId")
-          return@coroutineScope
-        }
+    while (true) {
+      checkedHeadOrNull(mergeRequestId)?.let { headSha ->
+        Napier.i("Pipeline finished successfully for MR $mergeRequestId at $headSha")
+        return headSha
       }
     }
+  }
+
+  private suspend fun checkedHeadOrNull(mergeRequestId: Long): String? = coroutineScope {
+    listOf(
+      launch { delay(3000) },
+      launch { mergeableChecker.check(assignCheckIsNeeded = true, mergeRequestId = mergeRequestId) }
+    ).joinAll()
+    Napier.v("Fetch merge request")
+    val mergeRequest = repository.getMergeRequest(mergeRequestId)
+    mergeRequest.checkIfUpdated(
+      repository = repository,
+      onOutdated = { throw NeedRebaseException() }
+    )
+    val headSha = checkNotNull(mergeRequest.diffRefs?.headSha) { "Checked merge request $mergeRequestId has no head" }
+    if (checkIfPipelineFinished(mergeRequest)) headSha else null
   }
 
   suspend fun checkIfPipelineFinished(mergeRequest: MergeRequest): Boolean {

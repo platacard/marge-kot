@@ -21,6 +21,7 @@ data class MergeRequestRequest(
   @Resource("merge")
   data class Merge(
     val parent: MergeRequestRequest,
+    val sha: String,
   )
 
   @Resource("notes")
