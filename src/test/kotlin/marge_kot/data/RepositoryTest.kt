@@ -3,10 +3,12 @@ package marge_kot.data
 import com.google.common.truth.Truth.assertThat
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import marge_kot.data.dto.common.Scope
@@ -46,14 +48,29 @@ class RepositoryTest {
     assertThat(mergeRequests).isEmpty()
   }
 
-  private fun repositoryWithGitlab(totalMergeRequests: Int, failingPage: Int? = null): Repository {
-    val engine = MockEngine { request ->
-      respondPage(request, totalMergeRequests, failingPage)
+  @Test
+  fun `merge sends the checked head sha`() = runTest {
+    var mergeRequestUrl: Url? = null
+    val repository = repositoryRespondingTo { request ->
+      mergeRequestUrl = request.url
+      respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
     }
+
+    repository.merge(mergeRequestId = 7L, headSha = "head456")
+
+    assertThat(mergeRequestUrl?.encodedPath).isEqualTo("/api/v4/projects/1/merge_requests/7/merge")
+    assertThat(mergeRequestUrl?.parameters?.get("sha")).isEqualTo("head456")
+  }
+
+  private fun repositoryRespondingTo(handler: MockRequestHandler): Repository {
     return Repository(
       projectId = "1",
-      client = createClient(engine = engine, baseUrl = "https://gitlab.test/api/v4/", authToken = "token"),
+      client = createClient(engine = MockEngine(handler), baseUrl = "https://gitlab.test/api/v4/", authToken = "token"),
     )
+  }
+
+  private fun repositoryWithGitlab(totalMergeRequests: Int, failingPage: Int? = null): Repository {
+    return repositoryRespondingTo { request -> respondPage(request, totalMergeRequests, failingPage) }
   }
 
   private fun MockRequestHandleScope.respondPage(

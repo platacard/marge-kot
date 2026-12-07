@@ -1,8 +1,10 @@
 package marge_kot.helpers
 
 import io.github.aakira.napier.Napier
+import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.ServerResponseException
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import marge_kot.data.Repository
@@ -24,57 +26,71 @@ class MergeHelper(
 
   suspend fun merge(mergeRequestId: Long) {
     Napier.i("Starting merge process for MR $mergeRequestId")
-    val ready = withTimeoutOrNull(mergeTimeout * MERGE_CEILING_ATTEMPTS) {
-      attemptUntilReady(mergeRequestId)
-    } ?: MergeOutcome.GaveUp(
-      "I can't merge this merge request: it was not merged in ${mergeTimeout * MERGE_CEILING_ATTEMPTS}. $RETRY_HINT"
-    )
-    val outcome = if (ready is MergeOutcome.Ready) mergeNow(mergeRequestId) else ready
+    val outcome = mergeUntilDone(mergeRequestId)
     if (outcome is MergeOutcome.GaveUp) {
       Napier.e("Giving up on MR $mergeRequestId: ${outcome.message}")
       giveUp(mergeRequestId, outcome.message)
     }
   }
 
-  private suspend fun attemptUntilReady(mergeRequestId: Long): MergeOutcome {
-    var rebaseRestarts = 0
+  private suspend fun mergeUntilDone(mergeRequestId: Long): MergeOutcome {
+    var restarts = 0
+    while (true) {
+      val ready = withTimeoutOrNull(mergeTimeout * MERGE_CEILING_ATTEMPTS) {
+        attemptUntilReady(mergeRequestId, restarts)
+      } ?: return MergeOutcome.GaveUp(
+        "I can't merge this merge request: it was not merged in ${mergeTimeout * MERGE_CEILING_ATTEMPTS}. $RETRY_HINT"
+      )
+      if (ready !is MergeOutcome.Ready) return ready
+      val merged = classify(mergeRequestId) { mergeCheckedHead(mergeRequestId, ready.headSha) }
+      if (merged != MergeOutcome.Restart) return merged
+      restarts = ready.restarts + 1
+      restartOrGiveUp(mergeRequestId, restarts, reason = "its head moved before merge")?.let { return it }
+    }
+  }
+
+  private suspend fun attemptUntilReady(mergeRequestId: Long, restartsSoFar: Int): MergeOutcome {
+    var restarts = restartsSoFar
     while (true) {
       val attempt = withTimeoutOrNull(mergeTimeout) {
-        classify(mergeRequestId) { runAttempt(mergeRequestId) }
+        classify(mergeRequestId) { runAttempt(mergeRequestId, restarts) }
       } ?: return MergeOutcome.GaveUp(
         "I can't merge this merge request: an attempt took longer than $mergeTimeout. $RETRY_HINT"
       )
       if (attempt != MergeOutcome.Restart) return attempt
-      rebaseRestarts++
-      if (rebaseRestarts > MAX_REBASE_RESTARTS) {
-        return MergeOutcome.GaveUp(
-          "I can't merge this merge request: it was rebased $MAX_REBASE_RESTARTS times but target branch kept moving. $RETRY_HINT"
-        )
-      }
-      Napier.i("Need rebase again for MR $mergeRequestId, restart $rebaseRestarts of $MAX_REBASE_RESTARTS")
-      commentOrLogFailure(mergeRequestId, "Hmm, I guess I should try again")
+      restarts++
+      restartOrGiveUp(mergeRequestId, restarts, reason = "its branches moved during the attempt")?.let { return it }
     }
   }
 
-  private suspend fun runAttempt(mergeRequestId: Long): MergeOutcome {
+  private suspend fun mergeCheckedHead(mergeRequestId: Long, headSha: String): MergeOutcome {
+    try {
+      repository.merge(mergeRequestId, headSha)
+    } catch (ex: ClientRequestException) {
+      if (ex.response.status != HttpStatusCode.Conflict) throw ex
+      return MergeOutcome.Restart
+    }
+    Napier.i("Successfully merged MR $mergeRequestId")
+    return MergeOutcome.Merged
+  }
+
+  private suspend fun restartOrGiveUp(mergeRequestId: Long, restarts: Int, reason: String): MergeOutcome.GaveUp? {
+    if (restarts > MAX_REBASE_RESTARTS) {
+      return MergeOutcome.GaveUp(
+        "I can't merge this merge request: I restarted $MAX_REBASE_RESTARTS times but its branches kept moving. $RETRY_HINT"
+      )
+    }
+    Napier.i("Restarting MR $mergeRequestId because $reason, restart $restarts of $MAX_REBASE_RESTARTS")
+    commentOrLogFailure(mergeRequestId, "Hmm, I guess I should try again")
+    return null
+  }
+
+  private suspend fun runAttempt(mergeRequestId: Long, restarts: Int): MergeOutcome {
     mergeableChecker.check(assignCheckIsNeeded = true, mergeRequestId = mergeRequestId)
     rebaseHelper.rebaseIfNeeded(mergeRequestId)
-    pipelineChecker.waitForPipeline(mergeRequestId)
+    val headSha = pipelineChecker.waitForPipeline(mergeRequestId)
     mergeableChecker.check(assignCheckIsNeeded = true, mergeRequestId = mergeRequestId)
-    return MergeOutcome.Ready
-  }
-
-  private suspend fun mergeNow(mergeRequestId: Long): MergeOutcome {
-    val outcome = classify(mergeRequestId) {
-      repository.merge(mergeRequestId)
-      Napier.i("Successfully merged MR $mergeRequestId")
-      MergeOutcome.Merged
-    }
-    return if (outcome == MergeOutcome.Restart) {
-      MergeOutcome.GaveUp("Something bad happened. Please check my logs")
-    } else {
-      outcome
-    }
+    return MergeOutcome.Ready(headSha, restarts)
   }
 
   private suspend inline fun classify(mergeRequestId: Long, block: () -> MergeOutcome): MergeOutcome {
@@ -116,7 +132,7 @@ class MergeHelper(
 }
 
 private sealed interface MergeOutcome {
-  data object Ready : MergeOutcome
+  data class Ready(val headSha: String, val restarts: Int) : MergeOutcome
   data object Restart : MergeOutcome
   data object Merged : MergeOutcome
   data class GaveUp(val message: String) : MergeOutcome
